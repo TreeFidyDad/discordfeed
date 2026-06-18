@@ -147,6 +147,16 @@ local function on_response(body, err, status_code)
         feed_label = parsed.guild;
     end
 
+    -- Detect a relay restart: the bot's message counter resets to a low number,
+    -- so if the server's max seq is below our watermark, our watermark is stale
+    -- and we'd skip every "new" message. Reset and re-fetch from the start on
+    -- the next poll (priming repopulates the window without spamming chat).
+    if parsed.last ~= nil and parsed.last < last_seq then
+        last_seq = 0;
+        primed = false;
+        return;
+    end
+
     -- Sort new items by seq ascending.
     table.sort(parsed.items, function(a, b) return a.seq < b.seq; end);
 
