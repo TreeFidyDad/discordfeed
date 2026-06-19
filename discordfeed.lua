@@ -1,6 +1,6 @@
 addon.name    = 'discordfeed';
 addon.author  = 'HuntPartner';
-addon.version = '1.0.0';
+addon.version = '1.1.0';
 addon.desc    = 'Shows Discord linkshell-channel chat in-game by polling a FFXI Jarvis relay endpoint.';
 
 require('common');
@@ -23,6 +23,7 @@ local default_settings = T{
     poll_interval = 3,          -- seconds between polls
     echo_chat     = { true },   -- print new Discord messages into the game log
     visible       = { true },   -- show the ImGui window
+    show_times    = { true },   -- prefix each message with its Discord time (local)
     opacity       = { 0.85 },   -- window background transparency
     max_messages  = 100,        -- messages to keep in the window buffer
     window_width  = 420,
@@ -90,7 +91,8 @@ end
 ------------------------------------------------------------
 -- Parse relay response
 --   LAST=<maxSeq>
---   <seq>\t<author>\t<content>   (content has literal "\n" for newlines)
+--   <seq>\t<author>\t<ts>\t<content>   (content has literal "\n" for newlines)
+-- Older relays omit <ts> and send <seq>\t<author>\t<content>; both are handled.
 ------------------------------------------------------------
 local function parse_response(body)
     local result = { last = nil, guild = nil, items = {} };
@@ -102,13 +104,21 @@ local function parse_response(body)
         elseif guild then
             result.guild = guild;
         else
-            local seq, author, content = line:match('^(%d+)\t([^\t]*)\t(.*)$');
+            -- New format: seq, author, ts, content (content is tab-free, so a
+            -- digit field between author and content is unambiguously the ts).
+            local seq, author, ts, content = line:match('^(%d+)\t([^\t]*)\t(%d+)\t(.*)$');
+            if not seq then
+                -- Fall back to the older timestamp-less format.
+                seq, author, content = line:match('^(%d+)\t([^\t]*)\t(.*)$');
+                ts = nil;
+            end
             if seq then
                 content = content:gsub('\\n', '\n');
                 table.insert(result.items, {
                     seq = tonumber(seq),
                     author = author,
                     content = content,
+                    ts = ts and tonumber(ts) or nil,
                 });
             end
         end
@@ -166,7 +176,10 @@ local function on_response(body, err, status_code)
             -- Only echo to the game log after the first (priming) poll, so we
             -- don't dump the entire backlog into chat on load.
             if primed and cfg.echo_chat[1] then
+                local stamp = (cfg.show_times[1] and item.ts)
+                    and ('[' .. os.date('%H:%M', item.ts) .. '] ') or '';
                 local line = chat.header(feed_label)
+                    :append(chat.message(stamp))
                     :append(chat.color1(53, item.author))
                     :append(chat.message(': ' .. item.content));
                 print(line);
@@ -206,7 +219,7 @@ ashita.events.register('load', 'discordfeed_load', function()
     print(chat.header('discordfeed'):append(chat.message(
         'Loaded. Polling ' .. #host_list .. ' host(s) every ' .. cfg.poll_interval .. 's.')));
     print(chat.header('discordfeed'):append(chat.message(
-        'Commands: /df show|hide|on|off|host <list>|interval <sec>|clear|status')));
+        'Commands: /df show|hide|on|off|times|host <list>|interval <sec>|clear|status')));
     last_poll = os.clock();
     poll();
 end);
@@ -237,6 +250,10 @@ ashita.events.register('command', 'discordfeed_command', function(e)
     elseif sub == 'off' then
         cfg.echo_chat[1] = false;
         print(chat.header('discordfeed'):append(chat.message('Chat echo disabled.')));
+    elseif sub == 'times' then
+        cfg.show_times[1] = not cfg.show_times[1];
+        print(chat.header('discordfeed'):append(chat.message(
+            'Timestamps ' .. (cfg.show_times[1] and 'enabled.' or 'disabled.'))));
     elseif sub == 'host' then
         local rest = '';
         for i = 3, #args do rest = rest .. (i > 3 and ' ' or '') .. args[i]; end
@@ -270,7 +287,7 @@ ashita.events.register('command', 'discordfeed_command', function(e)
             poll_error and ('ERROR: ' .. poll_error) or 'ok'))));
     else
         print(chat.header('discordfeed'):append(chat.message(
-            'Commands: show, hide, toggle, on, off, host <list>, interval <sec>, clear, status')));
+            'Commands: show, hide, toggle, on, off, times, host <list>, interval <sec>, clear, status')));
     end
 
     settings.save();
@@ -307,6 +324,10 @@ ashita.events.register('d3d_present', 'discordfeed_render', function()
 
         imgui.BeginChild('df_scroll', { 0, -1 }, false);
         for _, m in ipairs(messages) do
+            if cfg.show_times[1] and m.ts then
+                imgui.TextColored(colors.sys, os.date('%H:%M', m.ts));
+                imgui.SameLine(0, 4);
+            end
             imgui.TextColored(colors.author, m.author);
             imgui.SameLine(0, 4);
             imgui.PushTextWrapPos(0);
